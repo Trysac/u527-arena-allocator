@@ -1,9 +1,11 @@
+#include <bit>
 #include <catch2/catch_test_macros.hpp>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <memory_resource>
 #include <new>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -13,7 +15,6 @@
 #include "trysac/arena_allocator/resource.hpp"
 
 namespace lib = trysac::arena_allocator;
-// NOLINTBEGIN
 
 TEST_CASE("ArenaResource works with std::pmr::vector and std::pmr::string", "[resource]") {
   lib::Arena arena(256);
@@ -25,13 +26,13 @@ TEST_CASE("ArenaResource works with std::pmr::vector and std::pmr::string", "[re
     for (int i = 0; i < 1000; ++i) {
       values.push_back(i);
     }
-    CHECK(values[999] == 999);
+    CHECK(values.at(999) == 999);
     std::pmr::string text(&resource);
     text.assign(200, 'x');
     CHECK(text.size() == 200);
     std::pmr::vector<std::pmr::string> words(&resource);
     words.emplace_back("a rather long string that does not fit in the small buffer");
-    CHECK(words[0].size() > 30);
+    CHECK(words.at(0).size() > 30);
   }
   CHECK(arena.used_bytes() > 0);
   arena.reset();
@@ -43,7 +44,7 @@ TEST_CASE("ArenaResource reports exhaustion as std::bad_alloc", "[resource]") {
   lib::ArenaResource resource(arena);
   std::pmr::vector<int> values(&resource);
   REQUIRE_THROWS_AS(values.resize(1000), std::bad_alloc);
-  lib::ArenaResource other(arena);
+  const lib::ArenaResource other(arena);
   CHECK_FALSE(static_cast<const std::pmr::memory_resource&>(resource).is_equal(other));
 }
 
@@ -56,7 +57,7 @@ TEST_CASE("PoolResource works with std::pmr::vector and std::pmr::string", "[res
     for (int i = 0; i < 8; ++i) {
       values.push_back(i);
     }
-    CHECK(values[7] == 7);
+    CHECK(values.at(7) == 7);
     std::pmr::string text(&resource);
     text.assign(40, 'y');
     CHECK(text.size() == 40);
@@ -72,7 +73,7 @@ TEST_CASE("PoolResource validates requests and frees", "[resource]") {
   REQUIRE_THROWS_AS(static_cast<void>(base.allocate(8, 1024)), std::bad_alloc);
   void* a = base.allocate(8, 8);
   void* b = base.allocate(16, 16);
-  CHECK(reinterpret_cast<std::uintptr_t>(b) % 16 == 0);
+  CHECK(std::bit_cast<std::uintptr_t>(b) % 16 == 0);
   REQUIRE_THROWS_AS(static_cast<void>(base.allocate(8, 8)), std::bad_alloc);
   base.deallocate(a, 8, 8);
   CHECK(base.allocate(8, 8) == a);
@@ -91,12 +92,12 @@ TEST_CASE("PoolResource validates requests and frees", "[resource]") {
     CHECK(error.kind() == lib::PoolErrorKind::foreign_pointer);
   }
   try {
-    base.deallocate(static_cast<std::byte*>(b) + 1, 4, 1);
+    base.deallocate(std::span(static_cast<std::byte*>(b), 16).subspan(1).data(), 4, 1);
     FAIL("expected PoolError");
   } catch (const lib::PoolError& error) {
     CHECK(error.kind() == lib::PoolErrorKind::foreign_pointer);
   }
-  lib::PoolResource second(16, 2);
+  const lib::PoolResource second(16, 2);
   CHECK_FALSE(base.is_equal(second));
   CHECK(base.is_equal(resource));
 }
@@ -106,6 +107,5 @@ TEST_CASE("PoolResource validates its constructor", "[resource]") {
   REQUIRE_THROWS_AS(lib::PoolResource(0, 1), std::invalid_argument);
   REQUIRE_THROWS_AS(lib::PoolResource(1, 0), std::invalid_argument);
   REQUIRE_THROWS_AS(lib::PoolResource(kMax, 1), std::invalid_argument);
-  REQUIRE_THROWS_AS(lib::PoolResource(std::size_t{1} << 20, kMax), std::invalid_argument);
+  REQUIRE_THROWS_AS(lib::PoolResource(std::size_t{1048576}, kMax), std::invalid_argument);
 }
-// NOLINTEND

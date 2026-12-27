@@ -1,6 +1,8 @@
+#include <bit>
 #include <catch2/catch_test_macros.hpp>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <limits>
 #include <new>
 #include <stdexcept>
@@ -10,17 +12,25 @@
 #include "trysac/arena_allocator/arena.hpp"
 
 namespace lib = trysac::arena_allocator;
-// NOLINTBEGIN
 
 namespace {
 
-std::uintptr_t address_of(const void* p) { return reinterpret_cast<std::uintptr_t>(p); }
+std::uintptr_t address_of(const void* p) { return std::bit_cast<std::uintptr_t>(p); }
 
 struct Recorder {
   Recorder(std::vector<int>* log, int id) : log_(log), id_(id) {}
   Recorder(const Recorder&) = delete;
   Recorder& operator=(const Recorder&) = delete;
-  ~Recorder() { log_->push_back(id_); }
+  Recorder(Recorder&&) = delete;
+  Recorder& operator=(Recorder&&) = delete;
+  ~Recorder() {
+    try {
+      log_->push_back(id_);
+    } catch (...) {
+      // Destructors are noexcept and cannot report: a failed log append ends the test binary.
+      std::terminate();
+    }
+  }
   std::vector<int>* log_;
   int id_;
 };
@@ -34,9 +44,9 @@ struct Thrower {
 
 TEST_CASE("allocate returns aligned addresses for every power of two up to 4096", "[arena]") {
   lib::Arena arena(4096);
-  for (std::size_t alignment = 1; alignment <= 4096; alignment <<= 1) {
+  for (std::size_t alignment = 1; alignment <= 4096; alignment *= 2) {
     for (int round = 0; round < 3; ++round) {
-      void* p = arena.allocate(3, alignment);
+      const void* const p = arena.allocate(3, alignment);
       REQUIRE(address_of(p) % alignment == 0);
     }
   }
@@ -61,11 +71,12 @@ TEST_CASE("a scope rewinds when an exception leaves the block", "[arena]") {
   static_cast<void>(arena.allocate(10, 8));
   const std::size_t before = arena.used_bytes();
   try {
-    lib::ArenaScope scope(arena);
+    const lib::ArenaScope scope(arena);
     static_cast<void>(arena.allocate(100, 8));
     REQUIRE(arena.used_bytes() > before);
     throw std::runtime_error("boom");
-  } catch (const std::runtime_error&) {
+  } catch (const std::runtime_error& error) {
+    CHECK(std::string(error.what()) == "boom");
   }
   CHECK(arena.used_bytes() == before);
 }
@@ -74,11 +85,11 @@ TEST_CASE("nested scopes rewind to their own marks and destroy objects", "[arena
   lib::Arena arena(256);
   std::vector<int> log;
   {
-    lib::ArenaScope outer(arena);
+    const lib::ArenaScope outer(arena);
     static_cast<void>(arena.make<Recorder>(&log, 1));
     const std::size_t mid = arena.used_bytes();
     {
-      lib::ArenaScope inner(arena);
+      const lib::ArenaScope inner(arena);
       static_cast<void>(arena.make<Recorder>(&log, 2));
     }
     CHECK(log == std::vector<int>{2});
@@ -93,7 +104,7 @@ TEST_CASE("reset destroys in reverse order", "[arena]") {
   static_cast<void>(arena.make<Recorder>(&log, 1));
   static_cast<void>(arena.make<Recorder>(&log, 2));
   static_cast<void>(arena.make<Recorder>(&log, 3));
-  int* number = arena.make<int>(42);
+  const int* const number = arena.make<int>(42);
   CHECK(*number == 42);
   CHECK(log.empty());
   arena.reset();
@@ -144,7 +155,8 @@ TEST_CASE("max_bytes throws std::bad_alloc without changing the state", "[arena]
   const std::size_t reserved = arena.reserved_bytes();
   const std::size_t blocks = arena.block_count();
   REQUIRE_THROWS_AS(static_cast<void>(arena.allocate(1, 1)), std::bad_alloc);
-  REQUIRE_THROWS_AS(static_cast<void>(arena.allocate(1, std::size_t{1} << 63)), std::bad_alloc);
+  REQUIRE_THROWS_AS(static_cast<void>(arena.allocate(1, (std::numeric_limits<std::size_t>::max() / 2) + 1)),
+                    std::bad_alloc);
   CHECK(arena.used_bytes() == used);
   CHECK(arena.reserved_bytes() == reserved);
   CHECK(arena.block_count() == blocks);
@@ -178,4 +190,3 @@ TEST_CASE("rewind reuses the blocks and rejects foreign marks", "[arena]") {
   REQUIRE_THROWS_AS(arena.rewind(lib::Arena::Mark{99, 0, 0}), std::invalid_argument);
   REQUIRE_THROWS_AS(arena.rewind(lib::Arena::Mark{0, 65, 0}), std::invalid_argument);
 }
-// NOLINTEND

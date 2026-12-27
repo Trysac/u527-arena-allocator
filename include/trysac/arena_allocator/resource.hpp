@@ -4,13 +4,12 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <memory>
 #include <memory_resource>
+#include <span>
 #include <vector>
 
 #include "trysac/arena_allocator/arena.hpp"
 
-// NOLINTBEGIN
 namespace trysac::arena_allocator {
 
 /// @brief A memory resource that allocates from an Arena; deallocation does nothing (memory returns on rewind).
@@ -26,7 +25,7 @@ class ArenaResource final : public std::pmr::memory_resource {
   /// @brief Does nothing.
   void do_deallocate(void* pointer, std::size_t bytes, std::size_t alignment) override;
   /// @brief Equal only to itself.
-  bool do_is_equal(const std::pmr::memory_resource& other) const noexcept override;
+  [[nodiscard]] bool do_is_equal(const std::pmr::memory_resource& other) const noexcept override;
 
   /// @brief The arena.
   Arena* arena_;
@@ -53,7 +52,7 @@ class PoolResource final : public std::pmr::memory_resource {
   /// @brief Frees a block; throws PoolError for a double free or a foreign pointer.
   void do_deallocate(void* pointer, std::size_t bytes, std::size_t alignment) override;
   /// @brief Equal only to itself.
-  bool do_is_equal(const std::pmr::memory_resource& other) const noexcept override;
+  [[nodiscard]] bool do_is_equal(const std::pmr::memory_resource& other) const noexcept override;
 
   /// @brief Alignment of every block.
   static constexpr std::size_t kAlign = alignof(std::max_align_t);
@@ -64,9 +63,11 @@ class PoolResource final : public std::pmr::memory_resource {
   /// @brief Number of blocks.
   std::size_t count_;
   /// @brief The memory, with padding for alignment.
-  std::unique_ptr<std::byte[]> storage_;
-  /// @brief First aligned block.
-  std::byte* base_ = nullptr;
+  std::vector<std::byte> storage_;
+  /// @brief Offset in storage_ of the first aligned block.
+  std::size_t base_offset_ = 0;
+  /// @brief The blocks as one span over storage_.
+  [[nodiscard]] std::span<std::byte> slots() noexcept;
   /// @brief Stack of free block indices.
   std::vector<std::size_t> free_;
   /// @brief 1 for a block in use.
@@ -74,4 +75,3 @@ class PoolResource final : public std::pmr::memory_resource {
 };
 
 }  // namespace trysac::arena_allocator
-// NOLINTEND

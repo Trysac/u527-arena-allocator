@@ -5,7 +5,6 @@
 
 #include "trysac/arena_allocator/errors.hpp"
 
-// NOLINTBEGIN
 namespace trysac::arena_allocator {
 
 namespace {
@@ -35,7 +34,7 @@ void UsageTracker::on_allocate(const void* address, std::size_t bytes, std::stri
     }
     usage = tags_.emplace(std::string(tag), TagUsage{}).first;
   }
-  live_.emplace(address, Entry{bytes, std::string(tag)});
+  live_.emplace(address, Entry{.bytes = bytes, .tag = std::string(tag)});
   TagUsage& numbers = usage->second;
   numbers.live_bytes = saturating_add(numbers.live_bytes, bytes);
   numbers.peak_bytes = std::max(numbers.peak_bytes, numbers.live_bytes);
@@ -61,10 +60,9 @@ std::vector<Leak> UsageTracker::leaks() const {
   std::vector<Leak> result;
   result.reserve(live_.size());
   for (const auto& [address, entry] : live_) {
-    result.push_back(Leak{address, entry.bytes, entry.tag});
+    result.push_back(Leak{.address = address, .bytes = entry.bytes, .tag = entry.tag});
   }
   return result;
 }
 
 }  // namespace trysac::arena_allocator
-// NOLINTEND

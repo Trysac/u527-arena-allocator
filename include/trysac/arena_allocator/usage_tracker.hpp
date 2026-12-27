@@ -9,7 +9,6 @@
 #include <string_view>
 #include <vector>
 
-// NOLINTBEGIN
 namespace trysac::arena_allocator {
 
 /// @brief Usage numbers of one tag.
@@ -45,7 +44,7 @@ class UsageTracker {
   /// @brief Creates a tracker.
   /// @param max_live Most blocks alive at once.
   /// @param max_tags Most distinct tags.
-  explicit UsageTracker(std::size_t max_live = std::size_t{1} << 20, std::size_t max_tags = 4096) noexcept
+  explicit UsageTracker(std::size_t max_live = std::size_t{1} << std::size_t{20}, std::size_t max_tags = 4096) noexcept
       : max_live_(max_live), max_tags_(max_tags) {}
 
   /// @brief Records a new live block.
@@ -96,4 +95,3 @@ class UsageTracker {
 };
 
 }  // namespace trysac::arena_allocator
-// NOLINTEND

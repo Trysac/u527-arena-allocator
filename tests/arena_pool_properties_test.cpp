@@ -1,3 +1,6 @@
+#include <algorithm>
+#include <array>
+#include <bit>
 #include <catch2/catch_test_macros.hpp>
 #include <cstddef>
 #include <cstdint>
@@ -5,6 +8,7 @@
 #include <limits>
 #include <map>
 #include <random>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -12,11 +16,10 @@
 #include "trysac/arena_allocator/pool.hpp"
 
 namespace lib = trysac::arena_allocator;
-// NOLINTBEGIN
 
 namespace {
 
-std::uintptr_t address_of(const void* p) { return reinterpret_cast<std::uintptr_t>(p); }
+std::uintptr_t address_of(const void* p) { return std::bit_cast<std::uintptr_t>(p); }
 
 using Intervals = std::map<std::uintptr_t, std::size_t>;
 
@@ -37,7 +40,7 @@ bool overlaps(const Intervals& intervals, std::uintptr_t start, std::size_t size
 struct Cell {
   explicit Cell(std::uint64_t v) : value(v), padding{v, v, v} {}
   std::uint64_t value;
-  std::uint64_t padding[3];
+  std::array<std::uint64_t, 3> padding;
 };
 
 struct Record {
@@ -47,19 +50,17 @@ struct Record {
 };
 
 bool intact(const Record& record) {
-  for (std::size_t i = 0; i < record.size; ++i) {
-    if (record.pointer[i] != record.fill) {
-      return false;
-    }
-  }
-  return true;
+  return std::ranges::all_of(std::span(record.pointer, record.size),
+                             [&record](unsigned char byte) { return byte == record.fill; });
 }
 
 }  // namespace
 
 TEST_CASE("random_operations", "[properties]") {
   SECTION("pool against a model") {
-    std::mt19937_64 rng(20260101);
+    const std::uint64_t seed = std::random_device{}();
+    INFO("seed " << seed);
+    std::mt19937_64 rng(seed);
     lib::Pool<Cell> pool(256, lib::PoolOptions{.checked = true});
     Intervals intervals;
     std::map<std::uintptr_t, std::uint64_t> model;
@@ -73,14 +74,14 @@ TEST_CASE("random_operations", "[properties]") {
         model[address_of(cell)] = value;
         handles.push_back(cell);
       } else {
-        const std::size_t index = static_cast<std::size_t>(rng() % handles.size());
-        Cell* cell = handles[index];
+        const auto index = static_cast<std::size_t>(rng() % handles.size());
+        Cell* cell = handles.at(index);
         REQUIRE(cell->value == model.at(address_of(cell)));
-        REQUIRE(cell->padding[2] == cell->value);
+        REQUIRE(cell->padding.at(2) == cell->value);
         pool.destroy(cell);
         intervals.erase(address_of(cell));
         model.erase(address_of(cell));
-        handles[index] = handles.back();
+        handles.at(index) = handles.back();
         handles.pop_back();
       }
       REQUIRE(pool.size() == handles.size());
@@ -88,7 +89,9 @@ TEST_CASE("random_operations", "[properties]") {
   }
 
   SECTION("arena against a model") {
-    std::mt19937_64 rng(777);
+    const std::uint64_t seed = std::random_device{}();
+    INFO("seed " << seed);
+    std::mt19937_64 rng(seed);
     lib::Arena arena(1024, lib::ArenaOptions{.max_block = 8192, .max_bytes = std::numeric_limits<std::size_t>::max()});
     Intervals intervals;
     std::vector<Record> records;
@@ -104,7 +107,7 @@ TEST_CASE("random_operations", "[properties]") {
         const auto fill = static_cast<unsigned char>(rng());
         std::memset(pointer, fill, size);
         intervals[address_of(pointer)] = size;
-        records.push_back(Record{pointer, size, fill});
+        records.push_back(Record{.pointer = pointer, .size = size, .fill = fill});
       } else if (choice < 80) {
         if (marks.size() < 1000) {
           marks.emplace_back(arena.mark(), records.size());
@@ -113,9 +116,9 @@ TEST_CASE("random_operations", "[properties]") {
         const auto [mark, count] = marks.back();
         marks.pop_back();
         for (std::size_t i = count; i < records.size(); ++i) {
-          intervals.erase(address_of(records[i].pointer));
+          intervals.erase(address_of(records.at(i).pointer));
         }
-        records.resize(count, Record{nullptr, 0, 0});
+        records.resize(count, Record{.pointer = nullptr, .size = 0, .fill = 0});
         arena.rewind(mark);
       }
       if (op % 1000 == 0) {
@@ -131,4 +134,3 @@ TEST_CASE("random_operations", "[properties]") {
     CHECK(arena.used_bytes() == 0);
   }
 }
-// NOLINTEND

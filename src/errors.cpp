@@ -3,7 +3,6 @@
 #include <string>
 #include <string_view>
 
-// NOLINTBEGIN
 namespace trysac::arena_allocator {
 
 namespace {
@@ -32,4 +31,3 @@ PoolErrorKind PoolError::kind() const noexcept { return kind_; }
 std::string_view PoolError::code() const noexcept { return name_of(kind_); }
 
 }  // namespace trysac::arena_allocator
-// NOLINTEND

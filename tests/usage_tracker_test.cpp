@@ -1,18 +1,18 @@
 #include <catch2/catch_test_macros.hpp>
 #include <string>
+#include <utility>
 
 #include "trysac/arena_allocator/errors.hpp"
 #include "trysac/arena_allocator/usage_tracker.hpp"
 
 namespace lib = trysac::arena_allocator;
-// NOLINTBEGIN
 
 namespace {
 
 template <class F>
 lib::PoolErrorKind kind_of(F&& action) {
   try {
-    action();
+    std::forward<F>(action)();
   } catch (const lib::PoolError& error) {
     return error.kind();
   }
@@ -47,9 +47,9 @@ TEST_CASE("leaks lists what is still alive with its tag", "[tracker]") {
   tracker.on_free(&a);
   const auto leaks = tracker.leaks();
   REQUIRE(leaks.size() == 1);
-  CHECK(leaks[0].address == &b);
-  CHECK(leaks[0].bytes == 8);
-  CHECK(leaks[0].tag == "second");
+  CHECK(leaks.at(0).address == &b);
+  CHECK(leaks.at(0).bytes == 8);
+  CHECK(leaks.at(0).tag == "second");
   tracker.on_free(&b);
   CHECK(tracker.leaks().empty());
 }
@@ -69,4 +69,3 @@ TEST_CASE("UsageTracker rejects unknown, repeated and over-limit input", "[track
   tracker.on_allocate(&b, 1, "x");
   CHECK(tracker.usage("x").allocations == 2);
 }
-// NOLINTEND

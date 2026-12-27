@@ -1,13 +1,14 @@
 #include "trysac/arena_allocator/arena.hpp"
 
 #include <algorithm>
-#include <cstdint>
+#include <limits>
 #include <memory>
 #include <new>
+#include <span>
 #include <stdexcept>
 #include <utility>
+#include <vector>
 
-// NOLINTBEGIN
 namespace trysac::arena_allocator {
 
 namespace {
@@ -17,23 +18,18 @@ bool is_power_of_two(std::size_t value) noexcept { return value != 0 && (value &
 }  // namespace
 
 Arena::Block Arena::make_block(std::size_t size) {
-  return Block{std::make_unique_for_overwrite<std::byte[]>(size), size, 0};
+  return Block{.data = std::vector<std::byte>(size), .size = size, .used = 0};
 }
 
 void* Arena::carve(Block& block, std::size_t bytes, std::size_t alignment) noexcept {
-  const auto base = reinterpret_cast<std::uintptr_t>(block.data.get());
-  const std::uintptr_t mask = alignment - 1;
-  const std::uintptr_t cursor = base + block.used;
-  if (cursor > std::numeric_limits<std::uintptr_t>::max() - mask) {
+  const std::span<std::byte> free_space = std::span(block.data).subspan(block.used);
+  void* cursor = free_space.data();
+  std::size_t space = free_space.size();
+  if (std::align(alignment, bytes, cursor, space) == nullptr) {
     return nullptr;
   }
-  const std::uintptr_t aligned = (cursor + mask) & ~mask;
-  const std::size_t offset = static_cast<std::size_t>(aligned - base);
-  if (offset > block.size || bytes > block.size - offset) {
-    return nullptr;
-  }
-  block.used = offset + bytes;
-  return block.data.get() + offset;
+  block.used = block.data.size() - space + bytes;
+  return cursor;
 }
 
 Arena::Arena(std::size_t initial_block, ArenaOptions options) : options_(options) {
@@ -45,10 +41,22 @@ Arena::Arena(std::size_t initial_block, ArenaOptions options) : options_(options
 }
 
 Arena::~Arena() {
-  try {
-    reset();
-  } catch (...) {
+  // Rewinding to the origin mark cannot fail; destructors are noexcept, so nothing escapes.
+  reset();
+}
+
+void Arena::unwind(const Mark& mark) noexcept {
+  while (finalizers_.size() > mark.finalizers) {
+    const Finalizer finalizer = finalizers_.back();
+    finalizers_.pop_back();
+    finalizer.destroy(finalizer.object);
   }
+  const std::span<Block> blocks(blocks_);
+  for (Block& block : blocks.subspan(mark.block + 1)) {
+    block.used = 0;
+  }
+  blocks.subspan(mark.block).front().used = mark.offset;
+  current_ = mark.block;
 }
 
 void* Arena::allocate(std::size_t bytes, std::size_t alignment) {
@@ -56,7 +64,7 @@ void* Arena::allocate(std::size_t bytes, std::size_t alignment) {
     throw std::invalid_argument("alignment must be a power of two");
   }
   for (std::size_t i = current_; i < blocks_.size(); ++i) {
-    if (void* p = carve(blocks_[i], bytes, alignment)) {
+    if (void* p = carve(blocks_.at(i), bytes, alignment)) {
       current_ = i;
       return p;
     }
@@ -87,25 +95,19 @@ void* Arena::allocate(std::size_t bytes, std::size_t alignment) {
   return p;
 }
 
-Arena::Mark Arena::mark() const noexcept { return Mark{current_, blocks_[current_].used, finalizers_.size()}; }
-
-void Arena::rewind(const Mark& mark) {
-  if (mark.block >= blocks_.size() || mark.offset > blocks_[mark.block].size) {
-    throw std::invalid_argument("invalid arena mark");
-  }
-  while (finalizers_.size() > mark.finalizers) {
-    const Finalizer finalizer = finalizers_.back();
-    finalizers_.pop_back();
-    finalizer.destroy(finalizer.object);
-  }
-  for (std::size_t i = mark.block + 1; i < blocks_.size(); ++i) {
-    blocks_[i].used = 0;
-  }
-  blocks_[mark.block].used = mark.offset;
-  current_ = mark.block;
+Arena::Mark Arena::mark() const noexcept {
+  const std::span<const Block> blocks(blocks_);
+  return Mark{.block = current_, .offset = blocks.subspan(current_).front().used, .finalizers = finalizers_.size()};
 }
 
-void Arena::reset() { rewind(Mark{0, 0, 0}); }
+void Arena::rewind(const Mark& mark) {
+  if (mark.block >= blocks_.size() || mark.offset > blocks_.at(mark.block).size) {
+    throw std::invalid_argument("invalid arena mark");
+  }
+  unwind(mark);
+}
+
+void Arena::reset() noexcept { unwind(Mark{.block = 0, .offset = 0, .finalizers = 0}); }
 
 std::size_t Arena::used_bytes() const noexcept {
   std::size_t total = 0;
@@ -120,4 +122,3 @@ std::size_t Arena::reserved_bytes() const noexcept { return reserved_; }
 std::size_t Arena::block_count() const noexcept { return blocks_.size(); }
 
 }  // namespace trysac::arena_allocator
-// NOLINTEND

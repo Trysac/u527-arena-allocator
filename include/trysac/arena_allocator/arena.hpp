@@ -3,6 +3,7 @@
 #pragma once
 
 #include <cstddef>
+#include <exception>
 #include <limits>
 #include <memory>
 #include <new>
@@ -10,13 +11,12 @@
 #include <utility>
 #include <vector>
 
-// NOLINTBEGIN
 namespace trysac::arena_allocator {
 
 /// @brief Growth limits of an Arena.
 struct ArenaOptions {
   /// @brief Largest block the 2x growth produces; a bigger request gets a block of exactly the needed size.
-  std::size_t max_block = std::size_t{1} << 20;
+  std::size_t max_block = std::size_t{1} << std::size_t{20};
   /// @brief Cap on the total bytes of all blocks; reaching it makes allocate throw std::bad_alloc.
   std::size_t max_bytes = std::numeric_limits<std::size_t>::max();
 };
@@ -75,13 +75,13 @@ class Arena {
     void* memory = allocate(sizeof(T), alignof(T));
     T* object = nullptr;
     try {
-      object = ::new (memory) T(std::forward<Args>(args)...);
+      object = std::construct_at(static_cast<T*>(memory), std::forward<Args>(args)...);
     } catch (...) {
       rewind(before);
       throw;
     }
     if constexpr (needs_destroy) {
-      finalizers_.push_back(Finalizer{object, [](void* p) { static_cast<T*>(p)->~T(); }});
+      finalizers_.push_back(Finalizer{object, [](void* p) { std::destroy_at(static_cast<T*>(p)); }});
     }
     return object;
   }
@@ -96,7 +96,7 @@ class Arena {
   void rewind(const Mark& mark);
 
   /// @brief Rewinds to the very beginning.
-  void reset();
+  void reset() noexcept;
 
   /// @brief Bytes handed out, padding included.
   /// @return The sum over all blocks.
@@ -114,7 +114,7 @@ class Arena {
   /// @brief One chunk of memory.
   struct Block {
     /// @brief The memory.
-    std::unique_ptr<std::byte[]> data;  // NOLINT(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays)
+    std::vector<std::byte> data;
     /// @brief Its size.
     std::size_t size;
     /// @brief Bytes handed out.
@@ -132,6 +132,8 @@ class Arena {
   static Block make_block(std::size_t size);
   /// @brief Takes an aligned span from a block, or returns null when it does not fit.
   static void* carve(Block& block, std::size_t bytes, std::size_t alignment) noexcept;
+  /// @brief Runs the destructors after `mark` and resets the block offsets; `mark` must be valid.
+  void unwind(const Mark& mark) noexcept;
 
   /// @brief Growth limits.
   ArenaOptions options_;
@@ -157,6 +159,7 @@ class ArenaScope {
     try {
       arena_->rewind(mark_);
     } catch (...) {
+      std::terminate();
     }
   }
 
@@ -173,4 +176,3 @@ class ArenaScope {
 };
 
 }  // namespace trysac::arena_allocator
-// NOLINTEND

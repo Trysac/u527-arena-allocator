@@ -9,7 +9,6 @@
 #include "trysac/arena_allocator/arena.hpp"
 
 namespace lib = trysac::arena_allocator;
-// NOLINTBEGIN
 
 namespace {
 
@@ -17,12 +16,12 @@ namespace {
 /// It measures time but nothing asserts a time.
 bool compare_timings(std::size_t rounds, std::size_t per_round) {
   using clock = std::chrono::steady_clock;
-  lib::Arena arena(std::size_t{1} << 16);
+  lib::Arena arena(std::size_t{65536});
   std::uint64_t arena_sum = 0;
   std::uint64_t heap_sum = 0;
   const auto arena_start = clock::now();
   for (std::size_t r = 0; r < rounds; ++r) {
-    lib::ArenaScope scope(arena);
+    const lib::ArenaScope scope(arena);
     for (std::size_t i = 0; i < per_round; ++i) {
       arena_sum += *arena.make<std::uint64_t>(i);
     }
@@ -52,4 +51,3 @@ TEST_CASE("the timing comparison runs and both sides compute the same sum", "[be
 }
 
 TEST_CASE("timing comparison at full size (manual)", "[.][benchmark]") { CHECK(compare_timings(200, 10000)); }
-// NOLINTEND

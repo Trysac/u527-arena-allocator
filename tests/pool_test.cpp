@@ -1,13 +1,14 @@
+#include <bit>
 #include <catch2/catch_test_macros.hpp>
 #include <cstddef>
 #include <cstdint>
 #include <new>
 #include <stdexcept>
+#include <utility>
 
 #include "trysac/arena_allocator/pool.hpp"
 
 namespace lib = trysac::arena_allocator;
-// NOLINTBEGIN
 
 namespace {
 
@@ -17,6 +18,8 @@ struct Counted {
   explicit Counted(int v) : value(v) { ++alive; }
   Counted(const Counted&) = delete;
   Counted& operator=(const Counted&) = delete;
+  Counted(Counted&&) = delete;
+  Counted& operator=(Counted&&) = delete;
   ~Counted() { --alive; }
 };
 int Counted::alive = 0;
@@ -32,7 +35,7 @@ struct Fragile {
 template <class F>
 lib::PoolErrorKind kind_of(F&& action) {
   try {
-    action();
+    std::forward<F>(action)();
   } catch (const lib::PoolError& error) {
     return error.kind();
   }
@@ -72,7 +75,7 @@ TEST_CASE("a checked Pool detects double free and foreign pointers", "[pool]") {
   std::uint64_t* p = pool.create(1);
   std::uint64_t* q = other.create(2);
   std::uint64_t local = 0;
-  auto* inside = reinterpret_cast<std::uint64_t*>(reinterpret_cast<std::byte*>(p) + 1);
+  auto* inside = std::bit_cast<std::uint64_t*>(std::bit_cast<std::uintptr_t>(p) + 1);
   CHECK(kind_of([&] { pool.destroy(&local); }) == lib::PoolErrorKind::foreign_pointer);
   CHECK(kind_of([&] { pool.destroy(q); }) == lib::PoolErrorKind::foreign_pointer);
   CHECK(kind_of([&] { pool.destroy(inside); }) == lib::PoolErrorKind::foreign_pointer);
@@ -111,4 +114,19 @@ TEST_CASE("a throwing constructor leaves the Pool unchanged", "[pool]") {
   CHECK(pool.size() == 0);
   CHECK(pool.create(false) != nullptr);
 }
-// NOLINTEND
+
+TEST_CASE("a Pool returns over-aligned objects at their alignment", "[pool]") {
+  struct alignas(64) OverAligned {
+    std::uint64_t value;
+  };
+  lib::Pool<OverAligned> pool(3, lib::PoolOptions{.checked = true});
+  OverAligned* a = pool.create(OverAligned{1});
+  OverAligned* b = pool.create(OverAligned{2});
+  CHECK(std::bit_cast<std::uintptr_t>(a) % alignof(OverAligned) == 0);
+  CHECK(std::bit_cast<std::uintptr_t>(b) % alignof(OverAligned) == 0);
+  CHECK(a->value == 1);
+  CHECK(b->value == 2);
+  pool.destroy(a);
+  CHECK(kind_of([&] { pool.destroy(a); }) == lib::PoolErrorKind::double_free);
+  CHECK(pool.create(OverAligned{3}) == a);
+}

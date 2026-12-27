@@ -2,22 +2,25 @@
 /// @brief The fixed-size object pool.
 #pragma once
 
+#include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
+#include <memory>
 #include <new>
+#include <span>
 #include <type_traits>
 #include <utility>
 #include <vector>
 
 #include "trysac/arena_allocator/errors.hpp"
 
-// NOLINTBEGIN
 namespace trysac::arena_allocator {
 
 /// @brief Options of a Pool.
 struct PoolOptions {
-  /// @brief When true, destroy() detects double frees and foreign pointers and throws PoolError.
-  /// When false those are undefined behaviour and destroy() does no validation.
+  /// @brief When true, destroy() also detects double frees and throws PoolError.
+  /// When false a double free is undefined behaviour; foreign pointers are always rejected.
   bool checked = false;
 };
 
@@ -32,7 +35,7 @@ class Pool {
   /// @param options Checking options.
   /// @throws std::bad_alloc when the slots cannot be allocated.
   explicit Pool(std::size_t capacity, PoolOptions options = {})
-      : slots_(capacity), live_(capacity, 0), checked_(options.checked) {
+      : storage_(allocate_slots(capacity)), capacity_(capacity), live_(capacity, 0), checked_(options.checked) {
     free_.reserve(capacity);
     for (std::size_t i = capacity; i > 0; --i) {
       free_.push_back(i - 1);
@@ -41,10 +44,13 @@ class Pool {
 
   /// @brief Destroys the objects still alive.
   ~Pool() {
-    for (std::size_t i = 0; i < live_.size(); ++i) {
-      if (live_[i] != 0) {
-        std::launder(reinterpret_cast<T*>(slots_[i].storage))->~T();
+    const std::span<T> all = slots();
+    auto slot = all.begin();
+    for (const unsigned char live : live_) {
+      if (live != 0) {
+        std::destroy_at(std::addressof(*slot));
       }
+      ++slot;
     }
   }
 
@@ -63,35 +69,36 @@ class Pool {
       throw std::bad_alloc();
     }
     const std::size_t index = free_.back();
-    T* object = ::new (static_cast<void*>(slots_[index].storage)) T(std::forward<Args>(args)...);
+    const std::span<T> all = slots();
+    T* object = std::construct_at(std::addressof(*std::next(all.begin(), static_cast<std::ptrdiff_t>(index))),
+                                  std::forward<Args>(args)...);
     free_.pop_back();
-    live_[index] = 1;
+    live_.at(index) = 1;
     ++live_count_;
     return object;
   }
 
   /// @brief Destroys an object and frees its slot.
   /// @param object An object returned by create() of this pool.
-  /// @throws PoolError `double_free` or `foreign_pointer` when the pool is checked and the pointer is wrong.
+  /// @throws PoolError `foreign_pointer` for a pointer not owned by this pool; `double_free` when checked and already
+  /// freed.
   void destroy(T* object) {
     const std::size_t index = locate(object);
-    if (checked_) {
-      if (index == kNone) {
-        throw PoolError(PoolErrorKind::foreign_pointer);
-      }
-      if (live_[index] == 0) {
-        throw PoolError(PoolErrorKind::double_free);
-      }
+    if (object == nullptr || index == kNone) {
+      throw PoolError(PoolErrorKind::foreign_pointer);
     }
-    object->~T();
-    live_[index] = 0;
+    if (checked_ && live_.at(index) == 0) {
+      throw PoolError(PoolErrorKind::double_free);
+    }
+    std::destroy_at(object);
+    live_.at(index) = 0;
     --live_count_;
     free_.push_back(index);
   }
 
   /// @brief Number of slots.
   /// @return The capacity.
-  [[nodiscard]] std::size_t capacity() const noexcept { return slots_.size(); }
+  [[nodiscard]] std::size_t capacity() const noexcept { return capacity_; }
 
   /// @brief Number of live objects.
   /// @return The count.
@@ -105,28 +112,51 @@ class Pool {
   /// @brief Marker of a pointer outside the pool.
   static constexpr std::size_t kNone = static_cast<std::size_t>(-1);
 
-  /// @brief Storage of one object.
-  struct alignas(T) Slot {
-    /// @brief The raw bytes.
-    std::byte storage[sizeof(T)];
+  /// @brief Releases the slot memory without running destructors; it never holds live objects.
+  struct Deleter {
+    /// @brief Number of slots allocated.
+    std::size_t count;
+    /// @brief Frees the memory.
+    /// @param memory The block returned by allocate_slots().
+    void operator()(T* memory) const noexcept { std::allocator<T>{}.deallocate(memory, count); }
   };
+
+  /// @brief Owning handle of the slot memory.
+  using Storage = std::unique_ptr<T, Deleter>;
+
+  /// @brief Allocates uninitialized memory for `count` slots; a zero count holds no memory.
+  /// @param count Number of slots.
+  /// @return The owning handle.
+  /// @throws std::bad_alloc when the memory cannot be allocated.
+  [[nodiscard]] static Storage allocate_slots(std::size_t count) {
+    if (count == 0) {
+      return Storage(nullptr, Deleter{0});
+    }
+    return Storage(std::allocator<T>{}.allocate(count), Deleter{count});
+  }
+
+  /// @brief The slots as a span of `capacity_` elements.
+  /// @return The span over the slot memory.
+  [[nodiscard]] std::span<T> slots() const noexcept { return std::span<T>(storage_.get(), capacity_); }
 
   /// @brief Slot index of a pointer, or kNone when it is not the start of a slot.
   [[nodiscard]] std::size_t locate(const T* object) const noexcept {
-    const auto base = reinterpret_cast<std::uintptr_t>(slots_.data());
-    const auto address = reinterpret_cast<std::uintptr_t>(object);
+    const auto base = std::bit_cast<std::uintptr_t>(storage_.get());
+    const auto address = std::bit_cast<std::uintptr_t>(object);
     if (address < base) {
       return kNone;
     }
     const std::uintptr_t offset = address - base;
-    if (offset % sizeof(Slot) != 0 || offset / sizeof(Slot) >= slots_.size()) {
+    if (offset % sizeof(T) != 0 || offset / sizeof(T) >= capacity_) {
       return kNone;
     }
-    return static_cast<std::size_t>(offset / sizeof(Slot));
+    return static_cast<std::size_t>(offset / sizeof(T));
   }
 
-  /// @brief The slots.
-  std::vector<Slot> slots_;
+  /// @brief The slot memory.
+  Storage storage_;
+  /// @brief Number of slots.
+  std::size_t capacity_;
   /// @brief 1 for a live slot.
   std::vector<unsigned char> live_;
   /// @brief Stack of free indices; the last freed is on top.
@@ -138,4 +168,3 @@ class Pool {
 };
 
 }  // namespace trysac::arena_allocator
-// NOLINTEND

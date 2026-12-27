@@ -1,19 +1,22 @@
 #include "trysac/arena_allocator/resource.hpp"
 
+#include <bit>
 #include <limits>
+#include <memory>
 #include <new>
+#include <span>
 #include <stdexcept>
 
 #include "trysac/arena_allocator/errors.hpp"
 
-// NOLINTBEGIN
 namespace trysac::arena_allocator {
 
 void* ArenaResource::do_allocate(std::size_t bytes, std::size_t alignment) {
   return arena_->allocate(bytes, alignment);
 }
 
-void ArenaResource::do_deallocate(void*, std::size_t, std::size_t) {}
+void ArenaResource::do_deallocate([[maybe_unused]] void* pointer, [[maybe_unused]] std::size_t bytes,
+                                  [[maybe_unused]] std::size_t alignment) {}
 
 bool ArenaResource::do_is_equal(const std::pmr::memory_resource& other) const noexcept { return this == &other; }
 
@@ -30,14 +33,23 @@ PoolResource::PoolResource(std::size_t block_size, std::size_t block_count)
   if (block_count > (kMax - kAlign) / stride_) {
     throw std::invalid_argument("pool too large");
   }
-  storage_ = std::make_unique_for_overwrite<std::byte[]>(stride_ * count_ + kAlign);
-  const auto address = reinterpret_cast<std::uintptr_t>(storage_.get());
-  base_ = storage_.get() + ((kAlign - address % kAlign) % kAlign);
+  const std::size_t pool_bytes = stride_ * count_;
+  storage_.resize(pool_bytes + kAlign);
+  void* first = storage_.data();
+  std::size_t space = storage_.size();
+  if (std::align(kAlign, pool_bytes, first, space) == nullptr) {
+    throw std::bad_alloc();
+  }
+  base_offset_ = storage_.size() - space;
   live_.assign(count_, 0);
   free_.reserve(count_);
   for (std::size_t i = count_; i > 0; --i) {
     free_.push_back(i - 1);
   }
+}
+
+std::span<std::byte> PoolResource::slots() noexcept {
+  return std::span(storage_).subspan(base_offset_, stride_ * count_);
 }
 
 void* PoolResource::do_allocate(std::size_t bytes, std::size_t alignment) {
@@ -46,25 +58,25 @@ void* PoolResource::do_allocate(std::size_t bytes, std::size_t alignment) {
   }
   const std::size_t index = free_.back();
   free_.pop_back();
-  live_[index] = 1;
-  return base_ + index * stride_;
+  live_.at(index) = 1;
+  return slots().subspan(index * stride_).data();
 }
 
-void PoolResource::do_deallocate(void* pointer, std::size_t, std::size_t) {
-  const auto base = reinterpret_cast<std::uintptr_t>(base_);
-  const auto address = reinterpret_cast<std::uintptr_t>(pointer);
+void PoolResource::do_deallocate(void* pointer, [[maybe_unused]] std::size_t bytes,
+                                 [[maybe_unused]] std::size_t alignment) {
+  const auto base = std::bit_cast<std::uintptr_t>(slots().data());
+  const auto address = std::bit_cast<std::uintptr_t>(pointer);
   if (address < base || address - base >= stride_ * count_ || (address - base) % stride_ != 0) {
     throw PoolError(PoolErrorKind::foreign_pointer);
   }
-  const std::size_t index = static_cast<std::size_t>((address - base) / stride_);
-  if (live_[index] == 0) {
+  const auto index = static_cast<std::size_t>((address - base) / stride_);
+  if (live_.at(index) == 0) {
     throw PoolError(PoolErrorKind::double_free);
   }
-  live_[index] = 0;
+  live_.at(index) = 0;
   free_.push_back(index);
 }
 
 bool PoolResource::do_is_equal(const std::pmr::memory_resource& other) const noexcept { return this == &other; }
 
 }  // namespace trysac::arena_allocator
-// NOLINTEND
