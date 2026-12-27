@@ -1,16 +1,15 @@
 # arena-allocator
 
-> Arena and fixed-size pool allocators with std::pmr adapters, usage tracking by tag and checks for overflow and double free C++20 library `arena-allocator`, namespace `trysac::arena_allocator`, CMake target
-> `trysac::arena_allocator`, MIT licensed, standard library only.
+> Arena and fixed-size pool allocators for C++20 with std::pmr adapters, usage tracking by tag, and checks for overflow and double free. Library `arena-allocator`, namespace `trysac::arena_allocator`, CMake target `trysac::arena_allocator`, MIT licensed, standard library only.
 
 ## Docs
 
-- [README](README.md): problem, install, usage example
-- [AGENTS](AGENTS.md): commands, folder map, conventions, limits
-- [Architecture](docs/ARCHITECTURE.md): shape of the library and its public API
-- [Testing](docs/TESTING.md): how to run and extend the tests
+- [README](README.md): problem, install, usage example, public API, limits
+- [Architecture](docs/ARCHITECTURE.md): shape of the library and its components
+- [Testing](docs/TESTING.md): test files and how to run them
+- [Security](docs/SECURITY.md): threat model
 
 ## Optional
 
-- [Stack](docs/STACK.md): tools used and discarded
-- [Changelog](CHANGELOG.md): release history
+- [Stack](docs/STACK.md): tools used
+- [Project](docs/PROJECT.md): objective and scope

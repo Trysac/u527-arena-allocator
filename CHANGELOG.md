@@ -9,4 +9,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Add Arena, ArenaScope, Pool, ArenaResource, PoolResource, UsageTracker and PoolError (arena and fixed-size pool allocators with std::pmr adapters, tag usage tracking and double-free checks).
 - Initial project structure from the factory utility template.
+
+### Changed
+
+- `Pool::destroy` rejects foreign and null pointers with `foreign_pointer` even when the pool is unchecked; `double_free` remains checked-only.
