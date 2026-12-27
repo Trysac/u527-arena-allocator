@@ -163,7 +163,7 @@ class Pool {
   std::vector<std::size_t> free_;
   /// @brief Number of live objects.
   std::size_t live_count_ = 0;
-  /// @brief Whether destroy() validates.
+  /// @brief Whether destroy() detects double free.
   bool checked_;
 };
 

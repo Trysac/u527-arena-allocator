@@ -38,14 +38,14 @@ int main() {
 
 - `std::invalid_argument`: alignment that is not a power of two, zero sizes or inconsistent options, and invalid arena marks.
 - `std::bad_alloc`: arena exhaustion under `max_bytes`, size arithmetic overflow (for example `allocate(SIZE_MAX, 8)`), a full pool, or a request larger than the pool block size. A refused request leaves the state unchanged.
-- `PoolError` with `kind()` and `code()`: `double_free` and `foreign_pointer` from a checked `Pool` or `PoolResource`; `limit_exceeded` and `already_tracked` from `UsageTracker`.
+- `PoolError` with `kind()` and `code()`: `foreign_pointer` from any `Pool` (checked or not) and from `PoolResource`; `double_free` from a checked `Pool` and from `PoolResource`; `limit_exceeded` and `already_tracked` from `UsageTracker`.
 
 ## Limits
 
 - Not thread safe; callers must lock from outside when sharing an instance.
 - Global `new` is not replaced.
 - No virtual memory is reserved.
-- An unchecked `Pool` does not detect double free or foreign pointers.
+- An unchecked `Pool` does not detect double free; it still rejects foreign and null pointers with `foreign_pointer`.
 - `UsageTracker` refuses tags longer than 256 bytes and refuses new entries beyond its live-block and tag caps.
 
 ## How to verify

@@ -85,6 +85,21 @@ TEST_CASE("a checked Pool detects double free and foreign pointers", "[pool]") {
   CHECK(pool.size() == 0);
 }
 
+TEST_CASE("an unchecked Pool still rejects foreign and null pointers", "[pool]") {
+  lib::Pool<int> pool(2);
+  lib::Pool<int> other(2);
+  int* p = pool.create(1);
+  int* q = other.create(2);
+  int local = 0;
+  CHECK(kind_of([&] { pool.destroy(&local); }) == lib::PoolErrorKind::foreign_pointer);
+  CHECK(kind_of([&] { pool.destroy(q); }) == lib::PoolErrorKind::foreign_pointer);
+  CHECK(kind_of([&] { pool.destroy(nullptr); }) == lib::PoolErrorKind::foreign_pointer);
+  CHECK(pool.size() == 1);
+  CHECK(*p == 1);
+  pool.destroy(p);
+  CHECK(pool.size() == 0);
+}
+
 TEST_CASE("PoolError carries a stable code", "[pool]") {
   CHECK(lib::PoolError(lib::PoolErrorKind::double_free).code() == "double_free");
   CHECK(lib::PoolError(lib::PoolErrorKind::foreign_pointer).code() == "foreign_pointer");

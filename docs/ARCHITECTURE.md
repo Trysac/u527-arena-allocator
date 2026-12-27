@@ -9,7 +9,7 @@ The library `arena-allocator` lives in the namespace `trysac::arena_allocator`. 
 | `Arena` | Bump allocator over a list of blocks. A full arena adds a block of twice the last size, capped by `max_block`; `max_bytes` caps the total reserved size. |
 | `ArenaScope` | Takes a `Mark` and rewinds to it in its destructor, also during stack unwinding. |
 | `Pool<T>` | Fixed number of slots and a stack of free indices, so `create` and `destroy` are constant time and the last freed slot is reused first. |
-| `PoolOptions` | `checked = true` validates every `destroy`. |
+| `PoolOptions` | `checked = true` makes `destroy` also detect double free. Foreign and null pointers are rejected either way. |
 | `ArenaResource`, `PoolResource` | `std::pmr::memory_resource` adapters. |
 | `UsageTracker` | Live bytes, peak bytes and allocation count by tag; `leaks()` lists live entries. |
 | `PoolError` | Error type of the checks, with the stable codes `double_free`, `foreign_pointer`, `limit_exceeded`, `already_tracked`. |
