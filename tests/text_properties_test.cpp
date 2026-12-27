@@ -1,48 +1,134 @@
 #include <catch2/catch_test_macros.hpp>
-#include <catch2/generators/catch_generators.hpp>
-#include <catch2/generators/catch_generators_adapters.hpp>
-#include <catch2/generators/catch_generators_random.hpp>
 #include <cstddef>
-#include <string>
-#include <string_view>
+#include <cstdint>
+#include <cstring>
+#include <limits>
+#include <map>
+#include <random>
+#include <utility>
 #include <vector>
 
-#include "trysac/arena_allocator/text.hpp"
+#include "trysac/arena_allocator/arena.hpp"
+#include "trysac/arena_allocator/pool.hpp"
 
 namespace lib = trysac::arena_allocator;
+// NOLINTBEGIN
 
 namespace {
 
-constexpr std::string_view kWhitespace = " \t\n\v\f\r";
+std::uintptr_t address_of(const void* p) { return reinterpret_cast<std::uintptr_t>(p); }
 
-// A string of printable ASCII and the whitespace characters normalize trims, from generated codes.
-std::string text_of(const std::vector<int>& codes) {
-  std::string out;
-  for (const int code : codes) {
-    out.push_back(code < 6 ? kWhitespace.at(static_cast<std::size_t>(code)) : static_cast<char>(code + 26));
+using Intervals = std::map<std::uintptr_t, std::size_t>;
+
+bool overlaps(const Intervals& intervals, std::uintptr_t start, std::size_t size) {
+  const auto next = intervals.lower_bound(start);
+  if (next != intervals.end() && start + size > next->first) {
+    return true;
   }
-  return out;
+  if (next != intervals.begin()) {
+    const auto previous = std::prev(next);
+    if (previous->first + previous->second > start) {
+      return true;
+    }
+  }
+  return false;
 }
 
-bool is_blank(std::string_view text) { return text.find_first_not_of(kWhitespace) == std::string_view::npos; }
+struct Cell {
+  explicit Cell(std::uint64_t v) : value(v), padding{v, v, v} {}
+  std::uint64_t value;
+  std::uint64_t padding[3];
+};
+
+struct Record {
+  unsigned char* pointer;
+  std::size_t size;
+  unsigned char fill;
+};
+
+bool intact(const Record& record) {
+  for (std::size_t i = 0; i < record.size; ++i) {
+    if (record.pointer[i] != record.fill) {
+      return false;
+    }
+  }
+  return true;
+}
 
 }  // namespace
 
-// Property tests: Catch2 generators draw 200 random strings per property; the test run fixes the seed.
-TEST_CASE("normalizing twice changes nothing", "[text][property]") {
-  const auto input = text_of(GENERATE(take(200, chunk(12, random(0, 100)))));
-  if (!is_blank(input)) {
-    const auto once = lib::normalize(input);
-    CHECK(lib::normalize(once) == once);
+TEST_CASE("random_operations", "[properties]") {
+  SECTION("pool against a model") {
+    std::mt19937_64 rng(20260101);
+    lib::Pool<Cell> pool(256, lib::PoolOptions{.checked = true});
+    Intervals intervals;
+    std::map<std::uintptr_t, std::uint64_t> model;
+    std::vector<Cell*> handles;
+    for (int op = 0; op < 100000; ++op) {
+      if (handles.empty() || (handles.size() < 256 && rng() % 2 == 0)) {
+        const std::uint64_t value = rng();
+        Cell* cell = pool.create(value);
+        REQUIRE_FALSE(overlaps(intervals, address_of(cell), sizeof(Cell)));
+        intervals[address_of(cell)] = sizeof(Cell);
+        model[address_of(cell)] = value;
+        handles.push_back(cell);
+      } else {
+        const std::size_t index = static_cast<std::size_t>(rng() % handles.size());
+        Cell* cell = handles[index];
+        REQUIRE(cell->value == model.at(address_of(cell)));
+        REQUIRE(cell->padding[2] == cell->value);
+        pool.destroy(cell);
+        intervals.erase(address_of(cell));
+        model.erase(address_of(cell));
+        handles[index] = handles.back();
+        handles.pop_back();
+      }
+      REQUIRE(pool.size() == handles.size());
+    }
   }
-}
 
-TEST_CASE("the output has no surrounding whitespace", "[text][property]") {
-  const auto input = text_of(GENERATE(take(200, chunk(12, random(0, 100)))));
-  if (!is_blank(input)) {
-    const auto out = lib::normalize(input);
-    REQUIRE_FALSE(out.empty());
-    CHECK(kWhitespace.find(out.front()) == std::string_view::npos);
-    CHECK(kWhitespace.find(out.back()) == std::string_view::npos);
+  SECTION("arena against a model") {
+    std::mt19937_64 rng(777);
+    lib::Arena arena(1024, lib::ArenaOptions{.max_block = 8192, .max_bytes = std::numeric_limits<std::size_t>::max()});
+    Intervals intervals;
+    std::vector<Record> records;
+    std::vector<std::pair<lib::Arena::Mark, std::size_t>> marks;
+    for (int op = 0; op < 100000; ++op) {
+      const auto choice = rng() % 100;
+      if (choice < 70) {
+        const std::size_t size = 1 + static_cast<std::size_t>(rng() % 200);
+        const std::size_t alignment = std::size_t{1} << (rng() % 7);
+        auto* pointer = static_cast<unsigned char*>(arena.allocate(size, alignment));
+        REQUIRE(address_of(pointer) % alignment == 0);
+        REQUIRE_FALSE(overlaps(intervals, address_of(pointer), size));
+        const auto fill = static_cast<unsigned char>(rng());
+        std::memset(pointer, fill, size);
+        intervals[address_of(pointer)] = size;
+        records.push_back(Record{pointer, size, fill});
+      } else if (choice < 80) {
+        if (marks.size() < 1000) {
+          marks.emplace_back(arena.mark(), records.size());
+        }
+      } else if (choice < 85 && !marks.empty()) {
+        const auto [mark, count] = marks.back();
+        marks.pop_back();
+        for (std::size_t i = count; i < records.size(); ++i) {
+          intervals.erase(address_of(records[i].pointer));
+        }
+        records.resize(count, Record{nullptr, 0, 0});
+        arena.rewind(mark);
+      }
+      if (op % 1000 == 0) {
+        for (const Record& record : records) {
+          REQUIRE(intact(record));
+        }
+      }
+    }
+    for (const Record& record : records) {
+      REQUIRE(intact(record));
+    }
+    arena.reset();
+    CHECK(arena.used_bytes() == 0);
   }
 }
+// NOLINTEND

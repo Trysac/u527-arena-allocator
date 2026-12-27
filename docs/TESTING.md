@@ -3,34 +3,21 @@
 ## Running
 
 ```sh
-cmake -P scripts/check.cmake -- tests   # Catch2 tests under llvm-cov
-cmake -P scripts/check.cmake            # every gate, as CI and the factory run it
+cmake -S . -B build -G Ninja
+cmake --build build
+ctest --test-dir build --output-on-failure
 ```
+
+## Test files
+
+- `tests/arena_test.cpp`: alignment for every power of two up to 4096, rejection of bad alignment, constructor validation, `ArenaScope` rewind on exception, nested scopes with destructor order, `reset` order, destruction of pending objects, `make` restoring state when a constructor throws, 2x block growth up to `max_block`, `max_bytes` refusal without state change, growth fallback to the exact size, `SIZE_MAX` overflow, and rewind with foreign marks.
+- `tests/pool_test.cpp`: slot reuse order, `bad_alloc` when full, checked double-free and foreign-pointer detection, `PoolError::code()` values, destruction of live objects, and a throwing constructor leaving the pool unchanged.
+- `tests/resource_test.cpp`: `ArenaResource` and `PoolResource` with `std::pmr::vector` and `std::pmr::string`, exhaustion and request validation, free checks, and constructor validation.
+- `tests/usage_tracker_test.cpp`: per-tag `live_bytes`, `peak_bytes` and `allocations`, `leaks()` contents, and rejection of unknown, repeated and over-limit input.
+- `tests/text_properties_test.cpp`: the `random_operations` test, with a `Pool` section and an `Arena` section. Each runs 100,000 operations from a fixed seed against a model and checks that no live blocks overlap and that stored values stay intact.
+- `tests/benchmark_test.cpp`: `compare_timings` compares the arena with heap allocation and prints the numbers. One test checks only that both sums agree; a manual test with the `[.]` tag runs at full size. No test asserts a time.
 
 ## Policy
 
-- Line coverage of the library (`include/` and `src/`, measured by llvm-cov) must stay
-  at or above 80 %; the gate fails below it.
-- Tests exercise the public API. They assert every observable effect: returned values, thrown
-  exceptions (`CHECK_THROWS_MATCHES`) and their messages.
-- Property tests draw inputs with Catch2 generators (`GENERATE(take(200, random(...)))`) and
-  state invariants such as idempotence or round trips; the test run fixes the random seed.
-- Each bug fix starts with a failing test that reproduces it.
-- Tests are deterministic: no network, no wall clock, no dependence on test order.
-
-## Tiers
-
-- Local tier (every gate run, coverage measured here): unit and property tests, plus conformance
-  on small fixtures kept in the repository.
-- CI tier: conformance that needs an external tool or a download. Tag the test case with
-  `[conformance]` (`TEST_CASE("name", "[conformance]")`); the local run filters the tag out
-  (`~[conformance]`) unless `FABRICA_CI=1`, while the lint gate always compiles it. The CI
-  `conformance` job sets `FABRICA_CI=1` and runs the full suite. Tools are installed by the
-  optional `ci/conformance-setup.sh` (bash, CI only; verify every download against a pinned
-  SHA-256), and tests `SKIP()` cleanly when their tool is missing.
-
-## Layout
-
-Tests live in `tests/`, one `*_test.cpp` file per area, all linked into one Catch2 executable.
-Fixtures and golden files go in `tests/fixtures/` (never compiled); tests open them relative to
-the repository root, the working directory of the test run.
+- Tests are deterministic: fixed seeds and no network access.
+- Tests exercise the public API and check returned values and thrown exception types.
